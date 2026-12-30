@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Say hello, simply - Loop</title>
+	<link rel="stylesheet" th:href="@{/css/style.css}">
+</head>
+<body class="landing-page">
+	<header class="site-header">
+		<a class="brand" th:href="@{/}"><span class="brand-mark">L</span> loop</a>
+		<nav class="header-actions">
+			<a class="text-link" th:href="@{/signin}">Sign in</a>
+			<a class="button button-small" th:href="@{/signup}">Create account</a>
+		</nav>
+	</header>
+	<main class="hero">
+		<div class="hero-copy">
+			<p class="eyebrow"><span class="status-dot"></span> A little closer, wherever you are</p>
+			<h1>Your people.<br><span>Your conversations.</span></h1>
+			<p class="hero-description">A calm, simple place to catch up. Find your people by phone number and keep the conversation going.</p>
+			<div class="hero-actions">
+				<a class="button" th:href="@{/signup}">Get started <span aria-hidden="true">&rarr;</span></a>
+				<a class="text-link" th:href="@{/signin}">I already have an account</a>
+			</div>
+			<div class="privacy-note"><span aria-hidden="true">&#10003;</span> Your number is your sign-in. Your messages stay private.</div>
+		</div>
+		<div class="preview-wrap" aria-label="Preview of a chat conversation">
+			<div class="preview-card">
+				<div class="preview-top">
+					<div class="avatar avatar-lilac">J</div>
+					<div><strong>Jamie Rivera</strong><small><span class="status-dot"></span> Around now</small></div>
+					<span class="more-dots" aria-hidden="true">&#8226;&#8226;&#8226;</span>
+				</div>
+				<div class="preview-date">TODAY, 10:42 AM</div>
+				<div class="bubble bubble-them">Hey! Are we still on for coffee this weekend?</div>
+				<div class="bubble bubble-me">Absolutely. Saturday morning? ☕</div>
+				<div class="bubble bubble-them">Perfect. See you there!</div>
+				<div class="preview-compose"><span>Write a message...</span><span class="send-icon" aria-hidden="true">&uarr;</span></div>
+			</div>
+			<div class="floating-note"><span class="note-icon">&#9825;</span><span><strong>Just you and your people</strong><small>Conversations that feel like yours</small></span></div>
+			<div class="decor decor-one"></div>
+			<div class="decor decor-two"></div>
+		</div>
+	</main>
+	<footer class="landing-footer"><span>Made for the conversations that matter.</span><span>Simple. Private. Yours.</span></footer>
+</body>
+</html>

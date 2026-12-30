@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="_csrf" th:if="${_csrf}" th:content="${_csrf.token}">
+	<meta name="_csrf_header" th:if="${_csrf}" th:content="${_csrf.headerName}">
+	<title>Messages - Loop</title>
+	<link rel="stylesheet" th:href="@{/css/style.css}">
+</head>
+<body class="chat-page">
+	<div class="chat-shell" id="chatShell"
+		th:attr="data-current-user-phone=${currentUser.phoneNumber},data-selected-contact-phone=${selectedContact != null ? selectedContact.phoneNumber : ''}">
+		<aside class="sidebar">
+			<div class="sidebar-top">
+				<a class="brand" th:href="@{/}"><span class="brand-mark">L</span> loop</a>
+				<span class="sidebar-label">YOUR SPACE</span>
+			</div>
+			<div class="contact-heading"><h2>Messages</h2><span class="contact-count" id="contactCount" th:text="${contacts.size()}">0</span></div>
+			<div class="contact-list" id="contactList" th:classappend="${contacts.isEmpty()} ? ' is-hidden' : ''">
+				<a class="contact-item" th:each="contact : ${contacts}"
+					th:href="@{/chat(with=${contact.phoneNumber})}"
+					th:attr="data-phone=${contact.phoneNumber}"
+					th:classappend="${selectedContact != null and selectedContact.id == contact.id} ? ' selected' : ''">
+					<span class="avatar" th:text="${#strings.substring(contact.displayName, 0, 1)}">J</span>
+					<span class="contact-copy"><strong th:text="${contact.displayName}">Jamie Rivera</strong><small th:text="${contact.phoneNumber}">+14155550123</small></span>
+					<span class="contact-unread" aria-hidden="true"></span>
+					<span class="contact-arrow" aria-hidden="true">&rsaquo;</span>
+				</a>
+			</div>
+			<div class="empty-contacts" id="emptyContacts" th:if="${contacts.isEmpty()}">
+				<div class="empty-icon">&#9825;</div>
+				<strong>It's quiet in here.</strong>
+				<p>Invite someone to create an account with their phone number, then start a conversation.</p>
+			</div>
+			<div class="sidebar-bottom">
+				<div class="profile-chip"><span class="avatar avatar-profile" th:text="${#strings.substring(currentUser.displayName, 0, 1)}">Y</span><span class="contact-copy"><strong th:text="${currentUser.displayName}">Your name</strong><small th:text="${currentUser.phoneNumber}">Your number</small></span></div>
+				<form th:action="@{/logout}" method="post"><button class="signout-button" type="submit">Sign out <span aria-hidden="true">&rarr;</span></button></form>
+			</div>
+		</aside>
+		<main class="conversation">
+			<header class="conversation-header" th:if="${selectedContact != null}">
+				<div class="avatar avatar-chat" th:text="${#strings.substring(selectedContact.displayName, 0, 1)}">J</div>
+				<div><h1 th:text="${selectedContact.displayName}">Jamie Rivera</h1><p>Conversation</p></div>
+				<span class="secure-label" id="connectionBadge"><span aria-hidden="true">&#9679;</span> <span id="connectionText">Connecting...</span></span>
+			</header>
+			<section class="message-area" id="messageArea" th:if="${selectedContact != null}" th:attr="data-last-message-id=${lastMessageId}">
+				<div class="conversation-start"><span></span><p>This is the start of your conversation with <strong th:text="${selectedContact.displayName}">Jamie</strong>.</p><span></span></div>
+				<div class="message-row" th:each="message : ${conversation}"
+					th:attr="data-message-id=${message.id}"
+					th:classappend="${message.sender.id == currentUser.id} ? ' mine' : ''">
+					<div class="message-bubble">
+						<p th:text="${message.content}">Hello there!</p>
+						<time th:text="${#temporals.format(message.sentAt, 'HH:mm')}">10:42</time>
+					</div>
+				</div>
+			</section>
+			<section class="no-conversation" th:if="${selectedContact == null}">
+				<div class="no-conversation-icon">&#10022;</div>
+				<h1>Your conversations start here.</h1>
+				<p>When someone joins Loop, you'll find them in your messages.</p>
+			</section>
+			<div class="alert alert-error chat-alert" th:if="${chatError}" th:text="${chatError}"></div>
+			<form class="message-composer" id="messageComposer" th:if="${selectedContact != null}" th:action="@{/chat/send}" th:object="${messageForm}" method="post">
+				<input type="hidden" th:field="*{recipientPhoneNumber}">
+				<label class="sr-only" for="content">Write a message</label>
+				<input id="content" th:field="*{content}" type="text" maxlength="2000" placeholder="Write a message..." autocomplete="off" required>
+				<button type="submit" aria-label="Send message" title="Send message">&uarr;</button>
+			</form>
+			<div class="alert alert-error chat-alert chat-status" id="chatStatus" role="status" aria-live="polite"></div>
+		</main>
+	</div>
+	<script>
+		const chatShell = document.getElementById("chatShell");
+		const messageArea = document.getElementById("messageArea");
+		const composer = document.getElementById("messageComposer");
+		const chatStatus = document.getElementById("chatStatus");
+		const contactList = document.getElementById("contactList");
+		const contactCount = document.getElementById("contactCount");
+		const emptyContacts = document.getElementById("emptyContacts");
+		const connectionBadge = document.getElementById("connectionBadge");
+		const connectionText = document.getElementById("connectionText");
+
+		if (chatShell) {
+			const currentUserPhone = chatShell.dataset.currentUserPhone || "";
+			const selectedContactPhone = chatShell.dataset.selectedContactPhone || "";
+			const renderedMessageIds = new Set();
+			if (messageArea) {
+				messageArea.querySelectorAll("[data-message-id]").forEach(row => {
+					const id = Number(row.dataset.messageId);
+					if (!Number.isNaN(id) && id > 0) renderedMessageIds.add(id);
+				});
+			}
+
+			let lastMessageId = messageArea ? Number(messageArea.dataset.lastMessageId || 0) : 0;
+			let socket = null;
+			let heartbeatTimer = null;
+			let reconnectTimer = null;
+			let fallbackTimer = null;
+			let reconnectDelay = 1000;
+			let sessionInvalid = false;
+			let isSending = false;
+
+			function apiHeaders(extra = {}) {
+				const headers = { Accept: "application/json", "X-Chat-User": currentUserPhone, ...extra };
+				const csrfToken = document.querySelector('meta[name="_csrf"]')?.content;
+				const csrfHeader = document.querySelector('meta[name="_csrf_header"]')?.content;
+				if (csrfToken && csrfHeader) {
+					headers[csrfHeader] = csrfToken;
+				}
+				return headers;
+			}
+
+			async function parseJsonSafe(response) {
+				const contentType = response.headers.get("content-type") || "";
+				if (!contentType.includes("application/json")) return null;
+				try {
+					return await response.json();
+				} catch {
+					return null;
+				}
+			}
+
+			function setConnectionState(live, label) {
+				if (!connectionBadge || !connectionText) return;
+				connectionText.textContent = label;
+				connectionBadge.classList.toggle("is-reconnecting", !live);
+			}
+
+			function showStatus(message, actionText, actionHref) {
+				if (!chatStatus) return;
+				chatStatus.textContent = "";
+				if (!message) return;
+				chatStatus.append(document.createTextNode(message));
+				if (actionText && actionHref) {
+					const link = document.createElement("a");
+					link.href = actionHref;
+					link.textContent = actionText;
+					chatStatus.append(document.createTextNode(" "), link);
+				}
+			}
+
+			function clearTransientStatus() {
+				if (!sessionInvalid) showStatus("");
+			}
+
+			function invalidateSession(message, actionText, actionHref) {
+				sessionInvalid = true;
+				if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+				if (reconnectTimer) window.clearTimeout(reconnectTimer);
+				if (fallbackTimer) window.clearTimeout(fallbackTimer);
+				if (socket && socket.readyState <= WebSocket.OPEN) {
+					socket.close(1000, "Session invalidated");
+				}
+				setConnectionState(false, "Session inactive");
+				if (composer) {
+					const input = composer.querySelector('input[name="content"]');
+					const button = composer.querySelector('button[type="submit"]');
+					if (input) input.disabled = true;
+					if (button) button.disabled = true;
+				}
+				showStatus(message, actionText, actionHref);
+			}
+
+			function checkAuthResponse(response, data) {
+				if (response.status === 401 || (response.redirected && response.url.includes("/signin"))) {
+					invalidateSession("Your session expired.", "Sign in again", "/signin");
+					return false;
+				}
+				if (response.status === 409) {
+					invalidateSession(
+						data?.error || "This browser signed in as a different account.",
+						"Reload page",
+						"/chat"
+					);
+					return false;
+				}
+				return true;
+			}
+
+			function appendMessage(message) {
+				if (!messageArea || !message || !message.id || renderedMessageIds.has(message.id)) return;
+				const row = document.createElement("div");
+				row.className = `message-row${message.mine ? " mine" : ""}`;
+				row.dataset.messageId = String(message.id);
+				const bubble = document.createElement("div");
+				bubble.className = "message-bubble";
+				const text = document.createElement("p");
+				text.textContent = message.content;
+				const time = document.createElement("time");
+				time.textContent = message.sentAt;
+				bubble.append(text, time);
+				row.append(bubble);
+				messageArea.append(row);
+				renderedMessageIds.add(message.id);
+				lastMessageId = Math.max(lastMessageId, Number(message.id));
+				messageArea.scrollTop = messageArea.scrollHeight;
+			}
+
+			function findContactItem(phoneNumber) {
+				if (!contactList) return null;
+				for (const item of contactList.querySelectorAll(".contact-item")) {
+					if (item.dataset.phone === phoneNumber) return item;
+				}
+				return null;
+			}
+
+			function ensureContactInList(contact) {
+				if (!contact || !contact.phoneNumber || contact.phoneNumber === currentUserPhone || !contactList) return;
+				if (!findContactItem(contact.phoneNumber)) {
+					if (emptyContacts) emptyContacts.classList.add("is-hidden");
+					contactList.classList.remove("is-hidden");
+
+					const item = document.createElement("a");
+					item.className = "contact-item";
+					item.href = `/chat?with=${encodeURIComponent(contact.phoneNumber)}`;
+					item.dataset.phone = contact.phoneNumber;
+
+					const avatar = document.createElement("span");
+					avatar.className = "avatar";
+					avatar.textContent = contact.displayName ? contact.displayName.slice(0, 1) : "?";
+
+					const copy = document.createElement("span");
+					copy.className = "contact-copy";
+					const name = document.createElement("strong");
+					name.textContent = contact.displayName;
+					const phone = document.createElement("small");
+					phone.textContent = contact.phoneNumber;
+					copy.append(name, phone);
+
+					const unread = document.createElement("span");
+					unread.className = "contact-unread";
+					unread.setAttribute("aria-hidden", "true");
+
+					const arrow = document.createElement("span");
+					arrow.className = "contact-arrow";
+					arrow.setAttribute("aria-hidden", "true");
+					arrow.innerHTML = "&rsaquo;";
+
+					item.append(avatar, copy, unread, arrow);
+					const items = Array.from(contactList.querySelectorAll(".contact-item"));
+					const insertBefore = items.find(existing => {
+						const label = existing.querySelector(".contact-copy strong")?.textContent || "";
+						return label.localeCompare(contact.displayName) > 0;
+					});
+					contactList.insertBefore(item, insertBefore || null);
+					if (contactCount) {
+						contactCount.textContent = String(contactList.querySelectorAll(".contact-item").length);
+					}
+				}
+				if (!selectedContactPhone && !sessionInvalid) {
+					window.location.replace(`/chat?with=${encodeURIComponent(contact.phoneNumber)}`);
+				}
+			}
+
+			async function markContactUnread(phoneNumber) {
+				let item = findContactItem(phoneNumber);
+				if (!item) {
+					await syncContacts();
+					item = findContactItem(phoneNumber);
+				}
+				if (!item) return;
+				const badge = item.querySelector(".contact-unread");
+				if (!badge) return;
+				const count = Number(badge.dataset.count || 0) + 1;
+				badge.dataset.count = String(count);
+				badge.textContent = String(count);
+				item.classList.add("has-unread");
+			}
+
+			async function syncContacts() {
+				if (sessionInvalid) return false;
+				try {
+					const response = await fetch("/chat/api/contacts", { headers: apiHeaders() });
+					const data = await parseJsonSafe(response);
+					if (!checkAuthResponse(response, data)) return false;
+					if (!response.ok || !Array.isArray(data)) return false;
+					data.forEach(ensureContactInList);
+					return true;
+				} catch {
+					return false;
+				}
+			}
+
+			async function refreshMessages() {
+				if (!messageArea || !selectedContactPhone || sessionInvalid) return true;
+				try {
+					const query = new URLSearchParams({ with: selectedContactPhone, after: String(lastMessageId) });
+					const response = await fetch(`/chat/api/messages?${query}`, { headers: apiHeaders() });
+					const data = await parseJsonSafe(response);
+					if (!checkAuthResponse(response, data)) return false;
+					if (!response.ok || !Array.isArray(data)) {
+						throw new Error(data?.error || "Could not refresh messages.");
+					}
+					data.forEach(appendMessage);
+					clearTransientStatus();
+					return true;
+				} catch {
+					if (!sessionInvalid) {
+						showStatus("Unable to refresh messages. Retrying...");
+					}
+					return false;
+				}
+			}
+
+			function stopFallbackPolling() {
+				if (fallbackTimer) {
+					window.clearTimeout(fallbackTimer);
+					fallbackTimer = null;
+				}
+			}
+
+			function startFallbackPolling() {
+				if (fallbackTimer || sessionInvalid) return;
+				const tick = async () => {
+					fallbackTimer = null;
+					if (sessionInvalid || (socket && socket.readyState === WebSocket.OPEN)) return;
+					await syncContacts();
+					await refreshMessages();
+					if (!sessionInvalid && (!socket || socket.readyState !== WebSocket.OPEN)) {
+						fallbackTimer = window.setTimeout(tick, 2000);
+					}
+				};
+				fallbackTimer = window.setTimeout(tick, 2000);
+			}
+
+			function connectWebSocket() {
+				if (sessionInvalid) return;
+				if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+					return;
+				}
+				const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+				socket = new WebSocket(`${wsProtocol}//${window.location.host}/ws/chat`);
+
+				socket.addEventListener("open", async () => {
+					reconnectDelay = 1000;
+					stopFallbackPolling();
+					setConnectionState(true, "Live chat");
+					clearTransientStatus();
+					if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+					heartbeatTimer = window.setInterval(() => {
+						if (socket && socket.readyState === WebSocket.OPEN) {
+							socket.send('{"type":"ping"}');
+						}
+					}, 25000);
+					await syncContacts();
+					await refreshMessages();
+				});
+
+				socket.addEventListener("message", event => {
+					let payload;
+					try {
+						payload = JSON.parse(event.data);
+					} catch {
+						return;
+					}
+					if (payload.type === "message" && payload.message) {
+						const msg = payload.message;
+						const partner = msg.mine ? msg.recipientPhoneNumber : msg.senderPhoneNumber;
+						if (selectedContactPhone && partner === selectedContactPhone) {
+							appendMessage(msg);
+						} else if (!msg.mine) {
+							markContactUnread(msg.senderPhoneNumber);
+						}
+					} else if (payload.type === "contact_joined" && payload.contact) {
+						ensureContactInList(payload.contact);
+					}
+				});
+
+				socket.addEventListener("close", () => {
+					if (heartbeatTimer) {
+						window.clearInterval(heartbeatTimer);
+						heartbeatTimer = null;
+					}
+					if (sessionInvalid) return;
+					setConnectionState(false, "Reconnecting...");
+					startFallbackPolling();
+					if (!reconnectTimer) {
+						const delay = reconnectDelay;
+						reconnectDelay = Math.min(reconnectDelay * 2, 8000);
+						reconnectTimer = window.setTimeout(() => {
+							reconnectTimer = null;
+							connectWebSocket();
+						}, delay);
+					}
+				});
+
+				socket.addEventListener("error", () => {
+					if (socket && socket.readyState === WebSocket.OPEN) {
+						socket.close();
+					}
+				});
+			}
+
+			if (composer) {
+				composer.addEventListener("submit", async event => {
+					event.preventDefault();
+					if (sessionInvalid || isSending) return;
+					const input = composer.querySelector('input[name="content"]');
+					const submitButton = composer.querySelector('button[type="submit"]');
+					if (!input.value.trim()) return;
+					isSending = true;
+					submitButton.disabled = true;
+					clearTransientStatus();
+					try {
+						const response = await fetch("/chat/api/messages", {
+							method: "POST",
+							body: new URLSearchParams(new FormData(composer)),
+							headers: apiHeaders({ "Content-Type": "application/x-www-form-urlencoded" })
+						});
+						const data = await parseJsonSafe(response);
+						if (!checkAuthResponse(response, data)) return;
+						if (response.status === 403) {
+							const stillSameUser = await syncContacts();
+							if (stillSameUser && !sessionInvalid) {
+								showStatus("Your session security token expired.", "Reload page", "/chat");
+							}
+							return;
+						}
+						if (!response.ok) {
+							throw new Error(data?.error || "Unable to send message.");
+						}
+						appendMessage(data);
+						input.value = "";
+						input.focus();
+					} catch (error) {
+						if (!sessionInvalid) {
+							showStatus(error.message || "Unable to send message.");
+						}
+					} finally {
+						isSending = false;
+						if (!sessionInvalid) submitButton.disabled = false;
+					}
+				});
+			}
+
+			document.addEventListener("visibilitychange", () => {
+				if (document.visibilityState === "visible" && !sessionInvalid) {
+					syncContacts();
+					refreshMessages();
+					connectWebSocket();
+				}
+			});
+			window.addEventListener("focus", () => {
+				if (!sessionInvalid) {
+					syncContacts();
+					refreshMessages();
+				}
+			});
+
+			if (messageArea) {
+				messageArea.scrollTop = messageArea.scrollHeight;
+			}
+			connectWebSocket();
+			startFallbackPolling();
+		}
+	</script>
+</body>
+</html>
